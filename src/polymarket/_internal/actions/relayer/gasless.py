@@ -354,15 +354,26 @@ async def submit_deposit_wallet_create(
         "to": ctx.environment.wallet_derivation.deposit_wallet_factory,
         "metadata": metadata,
     }
-    response = await submit_gasless(ctx.relayer, payload=payload)
     env = ctx.environment
-    return GaslessTransactionHandle(
-        transaction_id=response.transaction_id,
-        transaction_hash=response.transaction_hash,
-        _relayer=ctx.relayer,
-        _max_polls=env.relayer_max_polls,
-        _poll_delay_s=env.relayer_poll_frequency_ms / 1000,
-    )
+    retry_delay_s = env.relayer_poll_frequency_ms / 1000
+    last_error: BaseException | None = None
+    for attempt in range(GASLESS_SUBMIT_RETRY_ATTEMPTS + 1):
+        try:
+            response = await submit_gasless(ctx.relayer, payload=payload)
+            return GaslessTransactionHandle(
+                transaction_id=response.transaction_id,
+                transaction_hash=response.transaction_hash,
+                _relayer=ctx.relayer,
+                _max_polls=env.relayer_max_polls,
+                _poll_delay_s=env.relayer_poll_frequency_ms / 1000,
+            )
+        except Exception as error:
+            last_error = error
+            if attempt == GASLESS_SUBMIT_RETRY_ATTEMPTS or not is_retryable_submit_error(error):
+                raise
+            await asyncio.sleep(retry_delay_s)
+    assert last_error is not None
+    raise last_error
 
 
 def prepare_gasless_transaction_sync(
@@ -565,15 +576,26 @@ def submit_deposit_wallet_create_sync(
         "to": ctx.environment.wallet_derivation.deposit_wallet_factory,
         "metadata": metadata,
     }
-    response = submit_gasless_sync(ctx.relayer, payload=payload)
     env = ctx.environment
-    return SyncGaslessTransactionHandle(
-        transaction_id=response.transaction_id,
-        transaction_hash=response.transaction_hash,
-        _relayer=ctx.relayer,
-        _max_polls=env.relayer_max_polls,
-        _poll_delay_s=env.relayer_poll_frequency_ms / 1000,
-    )
+    retry_delay_s = env.relayer_poll_frequency_ms / 1000
+    last_error: BaseException | None = None
+    for attempt in range(GASLESS_SUBMIT_RETRY_ATTEMPTS + 1):
+        try:
+            response = submit_gasless_sync(ctx.relayer, payload=payload)
+            return SyncGaslessTransactionHandle(
+                transaction_id=response.transaction_id,
+                transaction_hash=response.transaction_hash,
+                _relayer=ctx.relayer,
+                _max_polls=env.relayer_max_polls,
+                _poll_delay_s=env.relayer_poll_frequency_ms / 1000,
+            )
+        except Exception as error:
+            last_error = error
+            if attempt == GASLESS_SUBMIT_RETRY_ATTEMPTS or not is_retryable_submit_error(error):
+                raise
+            time.sleep(retry_delay_s)
+    assert last_error is not None
+    raise last_error
 
 
 __all__ = [

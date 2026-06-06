@@ -18,6 +18,7 @@ from _relayer_helpers import (
     trading_approval_rpc_handler,
 )
 
+from polymarket._internal.actions.relayer.gasless import submit_deposit_wallet_create_sync
 from polymarket.environments import PRODUCTION
 from polymarket.errors import (
     TimeoutError as PolyTimeoutError,
@@ -515,3 +516,44 @@ def test_gasless_submit_retries_on_retryable_400_then_succeeds() -> None:
     assert handle.transaction_id == "tx-retry"
     submit_calls = [r for r in captured if urlparse(str(r.url)).path == "/submit"]
     assert len(submit_calls) == 2
+
+
+def test_deploy_deposit_wallet_sync_retries_retryable_submit_error() -> None:
+    captured: list[httpx.Request] = []
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        captured.append(request)
+        path = urlparse(str(request.url)).path
+        if path == "/submit":
+            attempts += 1
+            if attempts == 1:
+                return httpx.Response(
+                    400,
+                    json={"error": "wallet busy with active action"},
+                    request=request,
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "state": "STATE_NEW",
+                    "transactionHash": None,
+                    "transactionID": "tx-dep-sync-retry",
+                },
+                request=request,
+            )
+        return httpx.Response(404, json={"error": "not mocked"}, request=request)
+
+    with make_sync_deposit_client() as client:
+        client._ctx = dataclasses.replace(
+            client._ctx,
+            environment=dataclasses.replace(client._ctx.environment, relayer_poll_frequency_ms=1),
+        )
+        install_sync_relayer_handler(client, handler)
+        handle = submit_deposit_wallet_create_sync(client._ctx)
+
+    assert handle.transaction_id == "tx-dep-sync-retry"
+    submit_calls = [r for r in captured if urlparse(str(r.url)).path == "/submit"]
+    assert len(submit_calls) == 2
+    assert request_json(submit_calls[0]) == request_json(submit_calls[1])
